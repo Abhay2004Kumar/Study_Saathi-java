@@ -29,7 +29,7 @@ mvn spotless:check verify
 java -jar target/backend-java-1.0.0.jar
 ```
 
-The Java entry point reads the local `.env` and process environment variables. The optional Dockerfile packages the built JAR as an unprivileged user. Run `docker build -t saathi-java .` after packaging. Supply runtime environment variables and a writable persistent volume for `/app/uploads`. Configure the database hostname for the container network. The Compose file runs only the database.
+The Java entry point reads the local `.env` and process environment variables. Run `docker build -t saathi-java .` from the repository root. Docker builds the JAR from source with Maven and runs it as an unprivileged user on port 10000 by default. Supply runtime environment variables and a writable persistent volume for `/app/uploads`. Configure the database hostname for the container network. The Compose file runs only the database.
 
 | Setting | Meaning |
 | --- | --- |
