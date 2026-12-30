@@ -14,37 +14,40 @@ class Tutoring {
   private static final int LIMIT = 6;
   private final TutorCoach coach;
   private final Ownership ownership;
-  private final Database db;
+  private final ChatRepository sessions;
   private final ObjectMapper mapper;
 
-  Tutoring(TutorCoach coach, Ownership ownership, Database db, ObjectMapper mapper) {
+  Tutoring(TutorCoach coach, Ownership ownership, ChatRepository sessions, ObjectMapper mapper) {
     this.coach = coach;
     this.ownership = ownership;
-    this.db = db;
+    this.sessions = sessions;
     this.mapper = mapper;
   }
 
-  private Row load(String user, String id) {
-    return db.require(
-        "Session not found",
-        "SELECT * FROM \"TutorSession\" WHERE id=? AND \"userId\"=?",
-        id,
-        user);
-  }
-
-  Row session(String user, String id) {
-    Row session = load(user, id);
+  ChatDtos.TutorSession session(String user, String id) {
+    Row session = sessions.load(user, id);
     ArrayNode history = mapper.valueToTree(session.get("conversationHistory"));
-    var visible = mapper.createArrayNode();
+    var visible = new ArrayList<ChatDtos.TutorMessage>();
     for (var m : history)
-      visible
-          .addObject()
-          .put("role", m.path("role").asText())
-          .put("content", m.path("content").asText());
-    return session.with("conversationHistory", visible).with("questionLimit", LIMIT);
+      visible.add(new ChatDtos.TutorMessage(m.path("role").asText(), m.path("content").asText()));
+    List<String> areas = new ArrayList<>();
+    mapper.valueToTree(session.get("weakAreas")).forEach(w -> areas.add(w.asText()));
+    return new ChatDtos.TutorSession(
+        id,
+        user,
+        session.str("subject"),
+        session.str("topic"),
+        session.str("status"),
+        session.str("currentConcept"),
+        areas,
+        session.count("questionCount"),
+        LIMIT,
+        visible,
+        session.instant("createdAt"),
+        session.instant("updatedAt"));
   }
 
-  Row start(String user, String subject, String topic, String documentId) {
+  ChatDtos.TutorStart start(String user, String subject, String topic, String documentId) {
     check(
         subject != null && !subject.isBlank() && topic != null && !topic.isBlank(),
         "Subject and topic are required");
@@ -61,8 +64,7 @@ class Tutoring {
     opening.set("lesson", mapper.valueToTree(first.next()));
     if (documentId != null) opening.put("documentId", documentId);
     var saved =
-        db.insert(
-            "TutorSession",
+        sessions.start(
             row(
                 "userId",
                 user,
@@ -76,23 +78,13 @@ class Tutoring {
                 history,
                 "questionCount",
                 1));
-    return row(
-        "sessionId",
-        saved.id(),
-        "aiMessage",
-        first.text(),
-        "questionCount",
-        1,
-        "questionLimit",
-        LIMIT,
-        "sessionStatus",
-        "ACTIVE");
+    return new ChatDtos.TutorStart(saved.id(), first.text(), 1, LIMIT, "ACTIVE");
   }
 
-  Row respond(String user, String id, String answer) {
+  ChatDtos.TutorReply respond(String user, String id, String answer) {
     check(answer != null && !answer.isBlank(), "Answer is required");
     check(answer.length() <= 4000, "Please shorten your message.");
-    var session = load(user, id);
+    var session = sessions.load(user, id);
     int count = session.count("questionCount");
     boolean completed = "COMPLETED".equals(session.str("status"));
     ArrayNode history = mapper.valueToTree(session.get("conversationHistory"));
@@ -131,34 +123,12 @@ class Tutoring {
     // Clarifications do not increment the counter. Compare the whole previous transcript to
     // prevent a concurrent help request from silently overwriting another reply.
     int updated =
-        db.execute(
-            """
-            UPDATE "TutorSession" SET status=?,"currentConcept"=?,"conversationHistory"=?::jsonb,
-              "weakAreas"=?::jsonb,"questionCount"=?,"updatedAt"=now()
-            WHERE id=? AND "userId"=? AND "conversationHistory"=?::jsonb
-            """,
-            status,
-            concept,
-            history.toString(),
-            weak.toString(),
-            count,
-            id,
-            user,
-            previous);
+        sessions.update(
+            user, id, status, concept, history.toString(), weak.toString(), count, previous);
     if (updated == 0) throw new Failure(409, "Session changed. Reload it before replying.");
-    return row(
-        "aiMessage",
-        message,
-        "questionCount",
-        count,
-        "questionLimit",
-        LIMIT,
-        "sessionStatus",
-        status,
-        "weakAreas",
-        weak,
-        "graded",
-        turn.graded());
+    var areas = new ArrayList<String>();
+    weak.forEach(item -> areas.add(item.asText()));
+    return new ChatDtos.TutorReply(message, count, LIMIT, status, areas, turn.graded());
   }
 
   private static boolean weakContains(ArrayNode areas, String candidate) {

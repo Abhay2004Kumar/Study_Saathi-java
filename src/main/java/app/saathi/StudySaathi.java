@@ -12,7 +12,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableAsync;
 
-@SpringBootApplication
+@SpringBootApplication(
+    exclude =
+        org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+            .class)
 @EnableAsync
 public class StudySaathi {
   public static void main(String[] args) {
@@ -31,6 +34,8 @@ public class StudySaathi {
             "GEMINI_MODEL",
             "GEMINI_EMBEDDING_MODEL",
             "UPLOAD_DIR",
+            "API_DOCS_ENABLED",
+            "DB_MIGRATE",
             "CORS_ORIGINS")) {
       String value = env.get(key);
       if (value != null && !value.isBlank()) settings.put(key, value);
@@ -68,6 +73,8 @@ public class StudySaathi {
               + uri.getRawPath()
               + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
     }
+    // PostgreSQL error details can contain row values, including email addresses.
+    source.addDataSourceProperty("logServerErrorDetail", "false");
     source.setConnectionInitSql("SET TIME ZONE 'UTC'");
     return source;
   }

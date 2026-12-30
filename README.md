@@ -6,6 +6,14 @@ The Java backend implements the 47 API operations from the sibling Express proje
 
 Use Java 17 or newer and Maven 3.9. Run from the **backend-java** directory.
 
+To run with the settings in `backend-java/.env` use
+
+```powershell
+mvn.cmd spring-boot:run
+```
+
+To share the Express configuration explicitly, use
+
 ```powershell
 java -jar target/backend-java-1.0.0.jar --express
 ```
@@ -17,10 +25,14 @@ The client base URL is `http://<server>:<PORT>/api`. For the existing port 5000,
 ## Use a separate database
 
 1. Copy `.env.example` to `.env` in this folder. Set a strong random `JWT_SECRET`, a local `POSTGRES_PASSWORD`, and the same password in `DATABASE_URL` with URL encoding. Set `GEMINI_API_KEY` for AI features. Keep secrets out of version control.
-2. With Docker running, use `docker compose up -d --wait db`. Compose starts PostgreSQL with pgvector on loopback and loads [schema.sql](src/main/resources/db/schema.sql) when the volume is empty. If you change `POSTGRES_PORT`, change the URL too.
-3. Run `java -jar target/backend-java-1.0.0.jar` without the Express switch. The Java service uses its own uploads directory.
+2. With Docker running, use `docker compose up -d --wait db`. Compose starts PostgreSQL with pgvector on loopback and persists data in a named volume. If you change `POSTGRES_PORT`, change the URL too.
+3. For a fresh empty database, set `DB_MIGRATE=true` and start Spring Boot. Flyway installs the [initial schema](src/main/resources/db/migration/V1__prisma_schema.sql) and [lookup indexes](src/main/resources/db/migration/V2__lookup_indexes.sql). The Java service uses its own uploads directory.
 
-For an existing PostgreSQL server, install pgvector and apply the SQL once to an **empty** database. The script creates tables, indexes and foreign keys. It is a baseline from `backend/prisma/schema.prisma` and omits the hosting-specific `prisma_postgres` extension. Never run this baseline against an initialized Express database. Spring's automatic SQL initialization is off.
+## Existing database
+
+Leave `DB_MIGRATE=false` for an existing Express or Prisma database. Hibernate schema generation and Spring SQL initialization are off. The Java backend works with the existing schema without applying migrations.
+
+To transfer migration ownership to Flyway, first back up the database and uploads, then compare a staging copy with V1, including the vector extension, column types and foreign keys. Resolve any differences. Use the Flyway CLI on that verified copy with its target database and credentials configured separately. Run `flyway -baselineVersion=1 baseline` once to record V1. Enable `DB_MIGRATE=true` and run the app to apply V2 and subsequent versions. Review index build times and schedule the production change during a maintenance window. Never baseline a fresh database. Keep one migration owner per database.
 
 ## Build and deploy
 
@@ -34,6 +46,8 @@ The Java entry point reads the local `.env` and process environment variables. R
 | Setting | Meaning |
 | --- | --- |
 | DATABASE_URL | Required PostgreSQL URL with credentials, or a PostgreSQL JDBC URL. Use the same database to retain accounts and history. |
+| DB_MIGRATE | Defaults to false. Enable for Flyway-managed databases only. Automatic baselining is off. |
+| API_DOCS_ENABLED | Defaults to false. Enable locally for `/swagger-ui/index.html` and `/v3/api-docs`. The documentation endpoints are public when enabled. |
 | JWT_SECRET | Required. Keep the original value to accept existing HS256 tokens. |
 | JWT_EXPIRES_IN | Token lifetime, default `7d`. Supports Spring durations such as `12h`. |
 | PORT | Defaults to 3000. The example uses 5000. |
@@ -45,10 +59,17 @@ The Java entry point reads the local `.env` and process environment variables. R
 
 Set the JVM time zone to the intended study day, e.g. `-Duser.timezone=Asia/Kolkata` before `-jar`. Prisma timestamps are stored as UTC. The planner groups sessions by local calendar date.
 
+## Release checks
+
+- Configure Render as a Docker web service with this folder as its build context. Leave the root directory blank when deploying the standalone backend-java repository. Set the health check to `/actuator/health/readiness`. This checks application readiness and the database connection. Liveness at `/actuator/health/liveness` is independent of the database. Neither endpoint tests AI availability.
+- Keep credentials in runtime secrets. Use a high-entropy JWT signing key and an explicit CORS allowlist. Set request and upload limits at the ingress, including rate limits for login, registration and paid AI calls.
+- Use persistent storage for uploads. The asynchronous worker runs inside the application process. Drain jobs before replacing an instance and check incomplete uploads after crashes. Use shared storage and durable job handling before scaling horizontally.
+- Confirm that account login, document ingestion, download and syllabus extraction work in staging with the intended model and quota. Monitor logs, health and error rates after rollout.
+
 ## Verification
 
 Run `mvn test` as a regular user. The tests use disposable embedded PostgreSQL, a local Gemini HTTP fixture and a test-only distance operator. They never need real AI keys or existing user data. The route test compares Spring mappings with the [Express snapshot](src/test/resources/express-routes.txt).
 
-For an additional real vector run, provide a fresh disposable PostgreSQL-compatible server on loopback with pgvector installed, an empty `postgres` database, and local access for the `postgres` user. Run `mvn test "-Dsaathi.test.vectorPort=54729"`, substituting its port. This mode creates the full schema and writes fixtures. Use only an isolated instance. It limits Hikari to one connection to support PGlite. The model fixture is still local.
+For an additional real vector run, provide a fresh disposable PostgreSQL-compatible server on loopback with pgvector installed, an empty `postgres` database, and local access for the `postgres` user. Run `mvn test "-Dsaathi.test.vectorPort=54729"`, substituting its port. Set `SAATHI_TEST_DB_PASSWORD` if the test server requires a password. The GitHub Actions workflow runs this mode against pgvector on PostgreSQL 16. This mode creates the full schema and writes fixtures. Use only an isolated instance. For PGlite only, append `"-Dsaathi.test.singleConnection=true"` to use one connection and a session-level Flyway lock. The model fixture is still local.
 
 See [Migration notes](MIGRATION.md) for the feature map, behavior changes and operational limits.

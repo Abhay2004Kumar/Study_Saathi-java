@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.*;
 
 @Component
-public class Gemini {
+public class Gemini implements StudyModel {
   private final RestClient client;
   private final String model, embedding;
   private final boolean enabled;
@@ -56,7 +56,7 @@ public class Gemini {
                 .body(body)
                 .retrieve()
                 .body(JsonNode.class);
-        if (result == null) throw invalid();
+        if (result == null) throw StudyModel.invalid();
         return result;
       } catch (RestClientResponseException ex) {
         int status = ex.getStatusCode().value();
@@ -90,17 +90,75 @@ public class Gemini {
     }
   }
 
-  public static Failure invalid() {
-    return new Failure(502, "Invalid response from AI service");
+  private static Row declaration(Tool tool) {
+    String parameter = tool.parameter();
+    Row declaration = row("name", tool.name(), "description", tool.description());
+    if (parameter != null)
+      declaration.put(
+          "parameters",
+          row(
+              "type",
+              "OBJECT",
+              "properties",
+              row(parameter, row("type", "STRING")),
+              "required",
+              List.of(parameter)));
+    return declaration;
   }
 
-  public JsonNode generate(Row body) {
+  public String converse(
+      String system, List<Message> messages, List<Tool> tools, ToolExecutor executor) {
+    List<Object> contents = new ArrayList<>();
+    for (var message : messages)
+      contents.add(
+          row(
+              "role",
+              message.student() ? "user" : "model",
+              "parts",
+              List.of(row("text", message.text()))));
+    var body =
+        row(
+            "systemInstruction",
+            row("parts", List.of(row("text", system))),
+            "contents",
+            contents,
+            "tools",
+            List.of(row("functionDeclarations", tools.stream().map(Gemini::declaration).toList())),
+            "generationConfig",
+            row("temperature", .3));
+    int calls = 0;
+    for (int round = 0; round < 8; round++) {
+      var result = generate(body);
+      contents.add(result);
+      var responses = new ArrayList<Row>();
+      for (var part : result.path("parts")) {
+        if (!part.has("functionCall")) continue;
+        if (++calls > 12) throw StudyModel.invalid();
+        var call = part.get("functionCall");
+        String name = call.path("name").asText();
+        Object data = executor.execute(name, call.path("args"));
+
+        Row response = row("name", name, "response", row("result", data));
+        if (call.has("id")) response.put("id", call.get("id"));
+        responses.add(row("functionResponse", response));
+      }
+      if (responses.isEmpty()) {
+        String reply = Gemini.text(result);
+        if (reply.isBlank()) throw StudyModel.invalid();
+        return reply;
+      }
+      contents.add(row("role", "user", "parts", responses));
+    }
+    throw StudyModel.invalid();
+  }
+
+  private JsonNode generate(Row body) {
     var content = request(model + ":generateContent", body).at("/candidates/0/content");
-    if (!content.path("parts").isArray()) throw invalid();
+    if (!content.path("parts").isArray()) throw StudyModel.invalid();
     return content;
   }
 
-  public static String text(JsonNode content) {
+  private static String text(JsonNode content) {
     StringBuilder out = new StringBuilder();
     for (var p : content.path("parts"))
       if (!p.path("thought").asBoolean()) out.append(p.path("text").asText(""));
@@ -150,7 +208,7 @@ public class Gemini {
         /* Retry malformed model output once. */
       }
     }
-    throw invalid();
+    throw StudyModel.invalid();
   }
 
   private Row input(String text) {
@@ -165,8 +223,9 @@ public class Gemini {
 
   private static String vector(JsonNode node) {
     var values = node.path("values");
-    if (!values.isArray() || values.size() != 3072) throw invalid();
-    for (var v : values) if (!v.isNumber() || !Double.isFinite(v.asDouble())) throw invalid();
+    if (!values.isArray() || values.size() != 3072) throw StudyModel.invalid();
+    for (var v : values)
+      if (!v.isNumber() || !Double.isFinite(v.asDouble())) throw StudyModel.invalid();
     return values.toString();
   }
 
@@ -181,7 +240,7 @@ public class Gemini {
                 embedding + ":batchEmbedContents",
                 row("requests", documents.stream().map(this::input).toList()))
             .path("embeddings");
-    if (result.size() != documents.size()) throw invalid();
+    if (result.size() != documents.size()) throw StudyModel.invalid();
     var vectors = new ArrayList<String>();
     result.forEach(v -> vectors.add(vector(v)));
     return vectors;

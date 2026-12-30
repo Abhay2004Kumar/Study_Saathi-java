@@ -1,5 +1,8 @@
 target/
 .env
+.env.*
+!.env.example
+!.env.production.example
 uploads/
 .idea/
 *.iml

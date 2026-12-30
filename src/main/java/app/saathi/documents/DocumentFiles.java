@@ -3,7 +3,7 @@ package app.saathi.documents;
 import static app.saathi.core.Api.*;
 import static app.saathi.core.Row.row;
 
-import app.saathi.ai.Gemini;
+import app.saathi.ai.StudyModel;
 import app.saathi.core.*;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,10 +17,10 @@ import org.springframework.web.multipart.MultipartFile;
 
 @Component
 class DocumentFiles {
-  private final Gemini ai;
+  private final StudyModel ai;
   private final Path root;
 
-  DocumentFiles(Gemini ai, @Value("${saathi.uploads}") String directory) throws IOException {
+  DocumentFiles(StudyModel ai, @Value("${saathi.uploads}") String directory) throws IOException {
     this.ai = ai;
     root = Files.createDirectories(Path.of(directory)).toRealPath();
   }

@@ -3,30 +3,34 @@ package app.saathi.documents;
 import static app.saathi.core.Api.*;
 import static app.saathi.core.Row.row;
 
-import app.saathi.ai.Gemini;
+import app.saathi.ai.StudyModel;
 import app.saathi.core.*;
 import com.fasterxml.jackson.databind.*;
 import java.util.*;
 import org.slf4j.*;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 class Extraction {
   private static final Logger log = LoggerFactory.getLogger(Extraction.class);
-  private final Database db;
-  private final Gemini ai;
-  private final TransactionTemplate tx;
+  private final DocumentRepository repository;
+  private final StudyModel ai;
 
-  Extraction(Database db, Gemini ai, TransactionTemplate tx) {
-    this.db = db;
+  Extraction(ObjectMapper mapper, DocumentRepository repository, StudyModel ai) {
+    this.mapper = mapper.copy().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    this.repository = repository;
     this.ai = ai;
-    this.tx = tx;
   }
 
   static String truncate(String text, int length) {
     return text.substring(0, Math.min(length, text.length()));
   }
+
+  DocumentDtos.Outline outline(String text) {
+    return mapper.convertValue(syllabus(text), DocumentDtos.Outline.class);
+  }
+
+  private final ObjectMapper mapper;
 
   JsonNode syllabus(String text) {
     check(
@@ -45,10 +49,10 @@ class Extraction {
   }
 
   private static void validate(JsonNode nodes, int depth) {
-    if (!nodes.isArray()) throw Gemini.invalid();
+    if (!nodes.isArray()) throw StudyModel.invalid();
     for (var node : nodes) {
       if (!node.path("name").isTextual() || node.get("name").asText().isBlank())
-        throw Gemini.invalid();
+        throw StudyModel.invalid();
       if (depth < 2) validate(node.path(depth == 0 ? "topics" : "subtopics"), depth + 1);
     }
   }
@@ -109,26 +113,12 @@ class Extraction {
       if (type.equals("PYQ")) fields.put("questions", List.of());
       log.warn("Structured extraction unavailable for {}", doc.id());
     }
-    tx.executeWithoutResult(
-        status -> {
-          db.update(
-              "Document",
-              doc.id(),
-              row(
-                  "aiCategory",
-                  fields.get("resourceType"),
-                  "classificationConfidence",
-                  fields.get("confidence")));
-          var old =
-              db.find("SELECT id FROM \"ResourceExtraction\" WHERE \"documentId\"=?", doc.id());
-          if (old == null) db.insert("ResourceExtraction", fields);
-          else db.update("ResourceExtraction", old.id(), fields);
-        });
+    repository.saveExtraction(doc, fields);
   }
 
   private JsonNode array(String prompt, String field) {
     var values = ai.json(prompt, 0).path(field);
-    if (!values.isArray()) throw Gemini.invalid();
+    if (!values.isArray()) throw StudyModel.invalid();
     return values;
   }
 }

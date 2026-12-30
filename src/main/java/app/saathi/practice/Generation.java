@@ -5,6 +5,7 @@ import static app.saathi.core.Row.row;
 
 import app.saathi.ai.*;
 import app.saathi.core.*;
+import app.saathi.practice.PracticeDtos.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -15,15 +16,22 @@ class Generation {
   record Request(
       String subtopicId, Integer numberOfQuestions, Integer numberOfCards, String difficulty) {}
 
-  private final Database db;
+  private final GenerationRepository repository;
+  private final ProjectionMapper mapper;
   private final Ownership access;
   private final Materials materials;
-  private final Gemini ai;
+  private final StudyModel ai;
   private final TransactionTemplate tx;
 
   Generation(
-      Database db, Ownership access, Materials materials, Gemini ai, TransactionTemplate tx) {
-    this.db = db;
+      GenerationRepository repository,
+      ProjectionMapper mapper,
+      Ownership access,
+      Materials materials,
+      StudyModel ai,
+      TransactionTemplate tx) {
+    this.repository = repository;
+    this.mapper = mapper;
     this.access = access;
     this.materials = materials;
     this.ai = ai;
@@ -34,7 +42,35 @@ class Generation {
     return n == null || n == 0 ? fallback : Math.max(1, Math.min(n, max));
   }
 
-  Object generate(String user, String exam, String topic, Request input, boolean cards) {
+  Quiz quiz(String user, String exam, String topic, Request request) {
+    return generate(
+        user,
+        exam,
+        topic,
+        request,
+        false,
+        (scope, result, error) ->
+            mapper.one(saveQuiz(scope, result.path("questions"), error), Quiz.class));
+  }
+
+  List<Flashcard> cards(String user, String exam, String topic, Request request) {
+    return generate(
+        user,
+        exam,
+        topic,
+        request,
+        true,
+        (scope, result, error) ->
+            mapper.list(saveCards(scope, result.path("flashcards")), Flashcard.class));
+  }
+
+  @FunctionalInterface
+  private interface SaveGenerated<T> {
+    T save(Row scope, JsonNode result, String error);
+  }
+
+  private <T> T generate(
+      String user, String exam, String topic, Request input, boolean cards, SaveGenerated<T> save) {
     var request = input == null ? new Request(null, null, null, null) : input;
     String difficulty = Objects.requireNonNullElse(request.difficulty(), "medium");
     check(
@@ -42,30 +78,9 @@ class Generation {
         "difficulty must be one of: easy, medium, hard");
     Row owned = access.topic(user, exam, topic);
     String sub = request.subtopicId();
-    String child =
-        sub == null
-            ? null
-            : db.require(
-                    "Subtopic not found under this topic",
-                    "SELECT name FROM \"Subtopic\" WHERE id=? AND \"topicId\"=?",
-                    sub,
-                    topic)
-                .name();
+    String child = sub == null ? null : repository.subtopic(sub, topic);
     String title = owned.name() + (child == null ? "" : " — " + child);
-    var mapped =
-        db
-            .list(
-                """
-                SELECT DISTINCT m."documentId" FROM "ResourceTopicMapping" m JOIN "Document" d ON d.id=m."documentId"
-                WHERE m."topicId"=? AND (?::text IS NULL OR m."subtopicId"=?) AND m.status!='REJECTED' AND d."userId"=?
-                """,
-                topic,
-                sub,
-                sub,
-                user)
-            .stream()
-            .map(m -> m.str("documentId"))
-            .toList();
+    var mapped = repository.mappedDocuments(user, topic, sub);
     var docs =
         materials.search(
             user,
@@ -114,26 +129,15 @@ class Generation {
             cards ? .3 : .8);
     return tx.execute(
         status -> {
-          db.require(
-              "Topic not found in this exam",
-              "SELECT id FROM \"Topic\" WHERE id=? FOR UPDATE",
-              topic);
-          if (cards) return saveCards(scope, result.path("flashcards"));
-          return saveQuiz(
-              scope.with("title", title).with("difficulty", difficulty),
-              result.path("questions"),
-              error);
+          repository.lockTopic(topic);
+          if (!cards) scope.with("title", title).with("difficulty", difficulty);
+          return save.save(scope, result, error);
         });
   }
 
   private List<Row> saveCards(Row scope, JsonNode cards) {
-    if (!cards.isArray()) throw Gemini.invalid();
-    var seen = new HashSet<String>();
-    db.list(
-            "SELECT \"normalizedFront\" FROM \"Flashcard\" WHERE \"userId\"=? AND \"topicId\"=?",
-            scope.str("userId"),
-            scope.str("topicId"))
-        .forEach(c -> seen.add(c.str("normalizedFront")));
+    if (!cards.isArray()) throw StudyModel.invalid();
+    var seen = repository.existingFronts(scope.str("userId"), scope.str("topicId"));
     var saved = new ArrayList<Row>();
     for (var c : cards) {
       String front = c.path("front").asText(""), back = c.path("back").asText("");
@@ -150,14 +154,14 @@ class Generation {
               "normalizedFront",
               key);
       values.putAll(scope);
-      saved.add(db.insert("Flashcard", values));
+      saved.add(repository.addCard(values));
       if (saved.size() == 20) break;
     }
     return saved;
   }
 
   private Row saveQuiz(Row scope, JsonNode questions, String error) {
-    var quiz = db.insert("Quiz", scope);
+    var quiz = repository.addQuiz(scope);
     List<Row> saved = new ArrayList<>();
     for (var q : questions) {
       var options = q.path("options");
@@ -170,8 +174,7 @@ class Generation {
       options.forEach(o -> choices.add(o.textValue()));
       if (choices.contains(null) || !choices.contains(answer)) continue;
       Row question =
-          db.insert(
-              "QuizQuestion",
+          repository.addQuestion(
               row(
                   "quizId",
                   quiz.id(),

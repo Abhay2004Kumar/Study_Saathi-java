@@ -1,10 +1,13 @@
 package app.saathi.documents;
 
 import static app.saathi.core.Api.*;
-import static app.saathi.core.Row.row;
 
+import app.saathi.auth.CurrentUser;
 import app.saathi.core.*;
+import app.saathi.documents.DocumentDtos.*;
+import jakarta.validation.Valid;
 import java.util.*;
+import java.util.List;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
@@ -13,22 +16,20 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 class DocumentController {
   private final DocumentService documents;
-  private final Ownership access;
   private final DocumentFiles files;
   private final Extraction extraction;
 
-  DocumentController(
-      DocumentService documents, Ownership access, DocumentFiles files, Extraction extraction) {
+  DocumentController(DocumentService documents, DocumentFiles files, Extraction extraction) {
+
     this.documents = documents;
-    this.access = access;
     this.files = files;
     this.extraction = extraction;
   }
 
   @PostMapping("/api/documents")
   @ResponseStatus(HttpStatus.CREATED)
-  Row upload(
-      @RequestAttribute String user,
+  Response<DocumentSummary> upload(
+      @CurrentUser String user,
       @RequestParam(required = false) MultipartFile file,
       @RequestParam(required = false) String title,
       @RequestParam(required = false) String examId,
@@ -40,39 +41,41 @@ class DocumentController {
   }
 
   @GetMapping("/api/documents")
-  Row list(@RequestAttribute String user, @RequestParam(required = false) String examId) {
+  Response<List<DocumentSummary>> list(
+      @CurrentUser String user, @RequestParam(required = false) String examId) {
     return ok(documents.list(user, examId == null || examId.isBlank() ? null : examId));
   }
 
   @GetMapping("/api/documents/{id}")
-  Row detail(@RequestAttribute String user, @PathVariable String id) {
+  Response<DocumentDetail> detail(@CurrentUser String user, @PathVariable String id) {
     return ok(documents.detail(user, id));
   }
 
   @PatchMapping("/api/documents/{id}")
-  Row update(@RequestAttribute String user, @PathVariable String id, @RequestBody Row body) {
-    return ok(documents.update(user, id, body.str("category")));
+  Response<DocumentSummary> update(
+      @CurrentUser String user, @PathVariable String id, @Valid @RequestBody CategoryUpdate body) {
+    return ok(documents.update(user, id, body.category()));
   }
 
   @GetMapping("/api/documents/{id}/status")
-  Row status(@RequestAttribute String user, @PathVariable String id) {
-    return ok(row("status", access.document(user, id).str("processingStatus")));
+  Response<ProcessingStatus> status(@CurrentUser String user, @PathVariable String id) {
+    return ok(documents.status(user, id));
   }
 
   @PostMapping("/api/documents/{id}/retry")
-  Row retry(@RequestAttribute String user, @PathVariable String id) {
+  Response<DocumentSummary> retry(@CurrentUser String user, @PathVariable String id) {
     return ok(documents.retry(user, id));
   }
 
   @DeleteMapping("/api/documents/{id}")
-  Row delete(@RequestAttribute String user, @PathVariable String id) {
+  Message delete(@CurrentUser String user, @PathVariable String id) {
     documents.delete(user, id);
     return message("Document deleted successfully");
   }
 
   @GetMapping("/uploads/{filename}")
   ResponseEntity<FileSystemResource> download(
-      @RequestAttribute String user, @PathVariable String filename) {
+      @CurrentUser String user, @PathVariable String filename) {
     return ResponseEntity.ok()
         .contentType(MediaType.APPLICATION_OCTET_STREAM)
         .header("Content-Disposition", "attachment")
@@ -80,23 +83,23 @@ class DocumentController {
   }
 
   @PostMapping(value = "/api/exams/syllabus/extract", consumes = "application/json")
-  Row text(@RequestBody Row body) {
-    String text = body.str("text");
+  Response<Outline> text(@Valid @RequestBody SyllabusText body) {
+    String text = body.text();
     check(text == null || text.length() <= 50000, "Syllabus text too long");
-    return ok(extraction.syllabus(text));
+    return ok(extraction.outline(text));
   }
 
   @PostMapping(
       value = "/api/exams/syllabus/extract",
       consumes = {"multipart/form-data", "application/x-www-form-urlencoded"})
-  Row file(
+  Response<Outline> file(
       @RequestParam(required = false) MultipartFile file,
       @RequestParam(required = false) String text)
       throws java.io.IOException {
-    if (file == null) return text(row("text", text));
+    if (file == null) return text(new SyllabusText(text));
     var pages = files.load(DocumentFiles.filename(file), file.getBytes());
     return ok(
-        extraction.syllabus(
+        extraction.outline(
             pages.stream()
                 .map(DocumentFiles.Page::content)
                 .collect(java.util.stream.Collectors.joining("\n\n"))));

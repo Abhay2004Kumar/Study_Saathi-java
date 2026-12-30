@@ -14,7 +14,7 @@ public class Errors {
   private static final Logger log = LoggerFactory.getLogger(Errors.class);
 
   @ExceptionHandler(Exception.class)
-  ResponseEntity<Row> handle(Exception ex, HttpServletRequest request) {
+  ResponseEntity<Api.Problem> handle(Exception ex, HttpServletRequest request) {
     int status = 500;
     String message = "Internal server error";
     if (ex instanceof Api.Failure f) {
@@ -41,7 +41,6 @@ public class Errors {
       status = 400;
       message = "Invalid request body";
     } else log.error("Unhandled request failure", ex);
-    return ResponseEntity.status(status)
-        .body(Row.row("success", false, "message", message, "error", message));
+    return ResponseEntity.status(status).body(new Api.Problem(message));
   }
 }

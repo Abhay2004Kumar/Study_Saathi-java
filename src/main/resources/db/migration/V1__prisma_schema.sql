@@ -1,4 +1,4 @@
--- CreateSchema
+-- Initial schema shared with the Express backend.
 CREATE SCHEMA IF NOT EXISTS "public";
 
 -- CreateExtension

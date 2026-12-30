@@ -2,8 +2,11 @@ package app.saathi.exam;
 
 import static app.saathi.core.Api.*;
 
+import app.saathi.auth.CurrentUser;
 import app.saathi.core.*;
-import com.fasterxml.jackson.databind.JsonNode;
+import app.saathi.exam.ExamDtos.*;
+import jakarta.validation.Valid;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,33 +21,34 @@ class ExamController {
 
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
-  Row create(@RequestAttribute String user, @RequestBody JsonNode body) {
+  Response<ExamDetails> create(@CurrentUser String user, @Valid @RequestBody ExamCreate body) {
     return ok(exams.create(user, body));
   }
 
   @GetMapping
-  Row list(@RequestAttribute String user) {
+  Response<List<ExamSummary>> list(@CurrentUser String user) {
     return ok(exams.list(user));
   }
 
   @GetMapping("/{id}")
-  Row get(@RequestAttribute String user, @PathVariable String id) {
+  Response<ExamDetails> get(@CurrentUser String user, @PathVariable String id) {
     return ok(exams.get(user, id));
   }
 
   @PatchMapping("/{id}")
-  Row update(@RequestAttribute String user, @PathVariable String id, @RequestBody JsonNode body) {
+  Response<ExamDetails> update(
+      @CurrentUser String user, @PathVariable String id, @Valid @RequestBody ExamPatch body) {
     return ok(exams.update(user, id, body));
   }
 
   @PutMapping("/{id}/syllabus")
-  Row replace(@RequestAttribute String user, @PathVariable String id, @RequestBody JsonNode body) {
-    check(body.size() == 1 && body.path("subjects").isArray(), "subjects must be an array");
-    return ok(exams.replace(user, id, body.get("subjects")));
+  Response<ExamDetails> replace(
+      @CurrentUser String user, @PathVariable String id, @Valid @RequestBody Syllabus body) {
+    return ok(exams.replace(user, id, body.subjects()));
   }
 
   @DeleteMapping("/{id}")
-  Row delete(@RequestAttribute String user, @PathVariable String id) {
+  Message delete(@CurrentUser String user, @PathVariable String id) {
     exams.delete(user, id);
     return message("Exam deleted successfully");
   }

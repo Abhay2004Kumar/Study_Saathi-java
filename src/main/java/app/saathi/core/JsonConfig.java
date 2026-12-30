@@ -1,0 +1,26 @@
+package app.saathi.core;
+
+import com.fasterxml.jackson.databind.cfg.*;
+import com.fasterxml.jackson.databind.type.LogicalType;
+import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
+import org.springframework.context.annotation.*;
+
+@Configuration
+class JsonConfig {
+  @Bean
+  Jackson2ObjectMapperBuilderCustomizer strictTypes() {
+    return builder ->
+        builder.postConfigurer(
+            mapper -> {
+              mapper
+                  .coercionConfigFor(LogicalType.Boolean)
+                  .setCoercion(CoercionInputShape.String, CoercionAction.Fail)
+                  .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail);
+              mapper
+                  .coercionConfigFor(LogicalType.Textual)
+                  .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                  .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                  .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail);
+            });
+  }
+}

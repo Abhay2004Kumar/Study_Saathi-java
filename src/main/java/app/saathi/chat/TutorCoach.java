@@ -13,10 +13,10 @@ import org.springframework.stereotype.Service;
 @Service
 class TutorCoach {
   private final Materials materials;
-  private final Gemini ai;
+  private final StudyModel ai;
   private final ObjectMapper mapper;
 
-  TutorCoach(Materials materials, Gemini ai, ObjectMapper mapper) {
+  TutorCoach(Materials materials, StudyModel ai, ObjectMapper mapper) {
     this.materials = materials;
     this.ai = ai;
     this.mapper = mapper;
@@ -154,7 +154,7 @@ class TutorCoach {
     String feedback = TutorQuestion.required(decision, "feedback");
     String kind = decision.path("kind").asText();
     if (helpOnly || "help".equals(kind)) return Reply.help(feedback);
-    if (!Set.of("correct", "incorrect").contains(kind)) throw Gemini.invalid();
+    if (!Set.of("correct", "incorrect").contains(kind)) throw StudyModel.invalid();
     String weakness = null;
     if ("incorrect".equals(kind)) {
       weakness = decision.path("weakArea").asText("").strip();

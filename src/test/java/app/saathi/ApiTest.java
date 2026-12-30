@@ -20,9 +20,12 @@ import org.springframework.test.web.servlet.*;
 @SpringBootTest(
     properties = {
       "saathi.secret=integration-test-key",
+      "saathi.origins=https://study.example",
       "saathi.gemini.key=test",
       "saathi.uploads=target/test-uploads",
-      "spring.sql.init.mode=never"
+      "spring.sql.init.mode=never",
+      "springdoc.api-docs.enabled=true",
+      "springdoc.swagger-ui.enabled=true"
     })
 @AutoConfigureMockMvc
 class ApiTest {
@@ -33,9 +36,16 @@ class ApiTest {
   @DynamicPropertySource
   static void setup(DynamicPropertyRegistry r) throws Exception {
     model = new ModelServer();
+    r.add("spring.flyway.enabled", () -> vectorPort > 0);
     r.add("saathi.gemini.base", model::url);
     if (vectorPort > 0) {
-      r.add("spring.datasource.hikari.maximum-pool-size", () -> "1");
+      String password = System.getenv("SAATHI_TEST_DB_PASSWORD");
+      if (password != null) r.add("spring.datasource.hikari.password", () -> password);
+      if (Boolean.getBoolean("saathi.test.singleConnection")) {
+        // PGlite supports one session. Use a session-level migration lock in this fixture only.
+        r.add("spring.datasource.hikari.maximum-pool-size", () -> "1");
+        r.add("spring.flyway.postgresql.transactional-lock", () -> "false");
+      }
       r.add(
           "saathi.database",
           () ->
@@ -55,12 +65,17 @@ class ApiTest {
 
   @BeforeAll
   static void schema(@Autowired JdbcTemplate jdbc) throws Exception {
-    String sql = Files.readString(Path.of("src/main/resources/db/schema.sql"));
-    // The bundled PostgreSQL distribution lacks pgvector. Use a test domain for vector literals.
     if (vectorPort > 0) {
-      jdbc.execute(sql);
+      assertEquals(
+          "2",
+          jdbc.queryForObject(
+              "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1",
+              String.class));
       return;
     }
+    String sql = Files.readString(Path.of("src/main/resources/db/migration/V1__prisma_schema.sql"));
+    // The bundled PostgreSQL distribution lacks pgvector. Use a test domain for vector literals.
+
     jdbc.execute(
         sql.replace("CREATE EXTENSION IF NOT EXISTS \"vector\";", "CREATE DOMAIN vector AS text;")
             .replace("vector(3072)", "vector"));
@@ -69,6 +84,74 @@ class ApiTest {
         CREATE FUNCTION test_distance(text,text) RETURNS double precision LANGUAGE SQL IMMUTABLE AS 'SELECT 0.0::float8';
         CREATE OPERATOR <=> (LEFTARG=text,RIGHTARG=text,FUNCTION=test_distance);
         """);
+    var flyway =
+        org.flywaydb.core.Flyway.configure()
+            .dataSource(jdbc.getDataSource())
+            .baselineVersion("1")
+            .load();
+    flyway.baseline();
+    assertEquals(1, flyway.migrate().migrationsExecuted);
+    assertEquals(0, flyway.migrate().migrationsExecuted);
+    flyway.validate();
+  }
+
+  @Test
+  void healthAndContracts() throws Exception {
+    for (String path :
+        List.of("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness")) {
+      var response = mvc.perform(get(path)).andReturn().getResponse();
+      assertEquals(200, response.getStatus());
+      var health = json.readTree(response.getContentAsByteArray());
+      assertEquals("UP", health.path("status").asText());
+      assertFalse(health.has("components"));
+    }
+    assertEquals(401, mvc.perform(get("/actuator/env")).andReturn().getResponse().getStatus());
+    var docs = mvc.perform(get("/v3/api-docs")).andReturn().getResponse();
+    assertEquals(200, docs.getStatus());
+    var schema = json.readTree(docs.getContentAsByteArray());
+    assertTrue(schema.path("paths").path("/api/exams").at("/post/security/0").has("bearer"));
+    assertFalse(schema.path("paths").path("/api/auth/login").path("post").has("security"));
+    assertFalse(schema.toString().contains("passwordHash"));
+    assertFalse(schema.toString().contains("filePath"));
+    assertTrue(schema.path("components").path("schemas").has("ExamCreate"));
+    assertTrue(schema.path("components").path("schemas").has("QuizQuestion"));
+  }
+
+  @Test
+  void patchAndRequestBoundaries() throws Exception {
+    var token = register();
+    var created =
+        call(
+            "POST",
+            "exams",
+            token,
+            row("name", "CS", "description", "Keep", "availableHoursPerDay", 2),
+            201);
+    String path = "exams/" + created.get("id").asText();
+    call("PATCH", path, token, row("userId", "override"), 400);
+    call("PATCH", path, token, row("name", null), 400);
+    call("PATCH", path, token, row(), 400);
+    call(
+        "PUT",
+        path + "/syllabus",
+        token,
+        row("subjects", List.of(row("name", "Math", "topics", List.of(row("name", " "))))),
+        400);
+    var cleared = call("PATCH", path, token, row("availableHoursPerDay", null), 200);
+    assertTrue(cleared.get("availableHoursPerDay").isNull());
+    assertEquals("Keep", cleared.get("description").asText());
+    call(
+        "POST",
+        "tutoring/session/start",
+        token,
+        row("subject", "ABC", "topic", "Math", "userId", "other"),
+        400);
+    call(
+        "POST",
+        "auth/login",
+        null,
+        row("email", "user@example.com", "password", "a".repeat(73)),
+        401);
   }
 
   @AfterAll
@@ -91,12 +174,64 @@ class ApiTest {
   }
 
   @Test
+  void bearerAccessAndPreflight() throws Exception {
+    var response = mvc.perform(get("/api/auth/me")).andReturn().getResponse();
+    assertEquals(401, response.getStatus());
+    assertEquals("Bearer", response.getHeader("WWW-Authenticate"));
+    assertNull(response.getHeader("Set-Cookie"));
+    var error = json.readTree(response.getContentAsByteArray());
+    assertFalse(error.get("success").asBoolean());
+    assertEquals(error.get("message"), error.get("error"));
+    var preflight =
+        mvc.perform(
+                options("/api/exams")
+                    .header("Origin", "https://study.example")
+                    .header("Access-Control-Request-Method", "PATCH")
+                    .header("Access-Control-Request-Headers", "authorization"))
+            .andReturn()
+            .getResponse();
+    assertEquals(200, preflight.getStatus());
+    assertNotNull(preflight.getHeader("Access-Control-Allow-Origin"));
+    var token = register();
+    var me = call("GET", "auth/me", token, null, 200);
+    assertEquals(5, me.size());
+    assertTrue(me.has("createdAt"));
+    var noExpiry =
+        com.auth0
+            .jwt
+            .JWT
+            .create()
+            .withClaim("id", me.get("id").asText())
+            .sign(com.auth0.jwt.algorithms.Algorithm.HMAC256("integration-test-key"));
+    call("GET", "auth/me", noExpiry, null, 401);
+  }
+
+  @Test
   void routesMatchExpress(
       @Autowired
+          @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
           org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping
               handlers)
       throws Exception {
     Set<String> actual = new TreeSet<>();
+    for (var method : handlers.getHandlerMethods().values()) {
+      if (!method.getBeanType().getName().startsWith("app.saathi.")) continue;
+      for (var parameter : method.getMethodParameters()) {
+        if (parameter.hasParameterAnnotation(
+            org.springframework.web.bind.annotation.RequestBody.class)) {
+          Class<?> type = parameter.getParameterType();
+          assertTrue(
+              type.isRecord() || type == app.saathi.exam.ExamDtos.ExamPatch.class,
+              method.toString());
+        }
+      }
+      var result = method.getMethod().getGenericReturnType().getTypeName();
+      assertFalse(
+          result.contains("app.saathi.core.Row")
+              || result.contains("JsonNode")
+              || result.contains("java.lang.Object"),
+          method.toString());
+    }
     handlers
         .getHandlerMethods()
         .keySet()
@@ -298,7 +433,10 @@ class ApiTest {
     call("GET", doc, other, null, 403);
     var detail = call("GET", doc, token, null, 200);
     assertEquals("PYQ", detail.at("/extraction/resourceType").asText());
-    String download = "/uploads/" + Path.of(detail.get("filePath").asText()).getFileName();
+    assertFalse(detail.has("filePath"));
+    assertFalse(detail.has("fileHash"));
+    String download = detail.get("downloadUrl").asText();
+    assertTrue(download.startsWith("/uploads/"));
     assertEquals(
         404,
         mvc.perform(get(download).header("Authorization", "Bearer " + other))

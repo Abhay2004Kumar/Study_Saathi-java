@@ -1,7 +1,6 @@
 package app.saathi.ai;
 
 import static app.saathi.core.Api.*;
-import static app.saathi.core.Row.row;
 
 import app.saathi.core.*;
 import java.util.*;
@@ -9,43 +8,17 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class Materials {
-  private final Database db;
-  private final Gemini ai;
+  private final MaterialRepository documents;
+  private final StudyModel ai;
 
-  public Materials(Database db, Gemini ai) {
-    this.db = db;
+  public Materials(MaterialRepository documents, StudyModel ai) {
+    this.documents = documents;
     this.ai = ai;
   }
 
   public List<Row> search(
       String user, String exam, String category, List<String> ids, String query, int limit) {
-    var sql =
-        new StringBuilder(
-            """
-            SELECT c.content,d.id AS "documentId",d.title,(c.metadata #>> '{loc,pageNumber}')::int AS page
-            FROM "DocumentChunk" c JOIN "Document" d ON d.id=c."documentId"
-            WHERE d."userId"=?
-            """);
-    List<Object> args = new ArrayList<>();
-    args.add(user);
-    if (exam != null && !exam.isBlank()) {
-      sql.append(" AND d.\"examId\"=?");
-      args.add(exam);
-    }
-    if (category != null && !category.isBlank()) {
-      sql.append(" AND d.category=?");
-      args.add(category);
-    }
-    if (!ids.isEmpty()) {
-      sql.append(" AND d.id IN (")
-          .append(String.join(",", Collections.nCopies(ids.size(), "?")))
-          .append(")");
-      args.addAll(ids);
-    }
-    sql.append(" ORDER BY c.embedding <=> ?::vector NULLS LAST,c.\"chunkIndex\" LIMIT ?");
-    args.add(ai.embed(query));
-    args.add(limit);
-    return db.list(sql.toString(), args.toArray());
+    return documents.search(user, exam, category, ids, ai.embed(query), limit);
   }
 
   public static String format(List<Row> docs) {
@@ -60,7 +33,11 @@ public class Materials {
     return context.toString();
   }
 
-  public Row ask(String user, String question, String exam, String category) {
+  public record Source(String title, Integer page) {}
+
+  public record MaterialAnswer(String answer, boolean foundInMaterials, List<Source> sources) {}
+
+  public MaterialAnswer ask(String user, String question, String exam, String category) {
     check(question != null && !question.isBlank(), "Please provide a question");
     var docs = search(user, exam, category, List.of(), question, 5);
     var result =
@@ -76,15 +53,15 @@ public class Materials {
                 .formatted(question, format(docs)),
             .2);
     if (!result.path("answer").isTextual() || !result.path("foundInMaterials").isBoolean())
-      throw Gemini.invalid();
+      throw StudyModel.invalid();
     boolean found = result.path("foundInMaterials").asBoolean() && !docs.isEmpty();
     Set<String> labels = new HashSet<>();
     result.path("usedSourceIds").forEach(v -> labels.add(v.asText()));
-    Set<Row> sources = new LinkedHashSet<>();
+    Set<Source> sources = new LinkedHashSet<>();
     if (found)
       for (int i = 0; i < docs.size(); i++)
-        if (labels.contains("S" + (i + 1))) sources.add(docs.get(i).only("title", "page"));
-    return row(
-        "answer", result.get("answer").asText(), "foundInMaterials", found, "sources", sources);
+        if (labels.contains("S" + (i + 1)))
+          sources.add(new Source(docs.get(i).str("title"), (Integer) docs.get(i).get("page")));
+    return new MaterialAnswer(result.get("answer").asText(), found, List.copyOf(sources));
   }
 }

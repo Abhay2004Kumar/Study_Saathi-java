@@ -1,16 +1,24 @@
 package app.saathi.core;
 
-import static app.saathi.core.Row.row;
-
 public final class Api {
   private Api() {}
 
-  public static Row ok(Object data) {
-    return row("success", true, "data", data);
+  public record Response<T>(boolean success, T data) {}
+
+  public record Message(boolean success, String message) {}
+
+  public record Problem(boolean success, String message, String error) {
+    public Problem(String reason) {
+      this(false, reason, reason);
+    }
   }
 
-  public static Row message(String message) {
-    return row("success", true, "message", message);
+  public static <T> Response<T> ok(T data) {
+    return new Response<>(true, data);
+  }
+
+  public static Message message(String message) {
+    return new Message(true, message);
   }
 
   public static Failure bad(String message) {

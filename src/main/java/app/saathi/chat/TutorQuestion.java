@@ -2,7 +2,7 @@ package app.saathi.chat;
 
 import static app.saathi.core.Api.*;
 
-import app.saathi.ai.Gemini;
+import app.saathi.ai.StudyModel;
 import app.saathi.core.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -21,7 +21,7 @@ record TutorQuestion(String concept, String question, String answer, String reas
 
   static String required(JsonNode node, String key) {
     var value = node.path(key);
-    if (!value.isTextual() || value.asText().isBlank()) throw Gemini.invalid();
+    if (!value.isTextual() || value.asText().isBlank()) throw StudyModel.invalid();
     return value.asText().strip();
   }
 

@@ -11,7 +11,9 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /** Also accept Express-style form posts, including indexed syllabus and quiz arrays. */
 @Configuration
-class FormRequests implements WebMvcConfigurer {
+public class FormRequests implements WebMvcConfigurer {
+  public interface Form {}
+
   private final ObjectMapper mapper;
 
   FormRequests(ObjectMapper mapper) {
@@ -34,7 +36,7 @@ class FormRequests implements WebMvcConfigurer {
 
     @Override
     protected boolean supports(Class<?> type) {
-      return type == JsonNode.class || type == Row.class || type.isRecord();
+      return Form.class.isAssignableFrom(type) || type.isRecord();
     }
 
     @Override
